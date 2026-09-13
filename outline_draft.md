@@ -31,20 +31,29 @@ Evaluation workloads introduce additional phases: after the agent completes its 
 Consequently, the resource demand of an agent instance changes significantly across different phases of its lifetime.
 Efficiently serving a large number of such instances therefore requires a global scheduler that can continuously coordinate and redistribute cluster resources according to their rapidly changing demands.
 
-面向这类 agent workload，我们 提出 云操作系统 AKernel，同时服务 micro-service、afaas 以及 agent workload。
+我们需要一套 Agent-Native 的基础设施
+向上为 Agent workload 屏蔽复杂的集群管理和状态管理细节，提供类似 POSIX 系统调用的 OS 原语；
+向下统一管理集群、计算节点、分布式状态和沙箱运行时。
+我们 提出 云操作系统 AKernel，同时服务 micro-service、afaas 以及 agent workload。
 AKernel 提出 AProc 抽象，作为云操作系统资源管理与实例调度的基本单位。
 参考传统操作系统，我们基于如下抽象解决 AProc 生命周期中的资源管理与调度问题，提高集群资源利用率。
 
-1. spawn/exec 语义，收敛 AProc 操作的标准接口
-    统一管理多种沙箱运行时
-    覆盖 faas、microservice 与 agent workload
+第一，AProc：统一的云进程抽象。 
+面向 microservice、FaaS 和 agent workload，AKernel 提出 AProc 作为资源管理与调度的基本单位，
+借鉴传统操作系统的 spawn/exec 语义统一实例创建、执行和回收接口。
+AProc 屏蔽底层不同 sandbox runtime，使 Agent 可以通过统一接口按需创建和驱动执行环境，
 
-2. on-demand paging 语义，通过按需拉取与去重，解决高并发下的实例冷启动问题 
-    1. 基于 Rust FUSE 实现的 distill-fs，负责镜像的按需懒加载； 节点上的镜像组件不会在沙箱启动时预先下载完整镜像，而是在用户代码真正访问到镜像内具体文件时，才按需触发对应内容的拉取。大量从未被访问的文件层完全无需下载，从而大幅降低启动阶段的 I/O 开销。
-    2. Dragonfly P2P 加速组件，保障镜像的分发效率。在集群内建立镜像缓存层，通过 P2P 网络在节点间分发镜像内容，将大部分下载流量消化在集群内部，避免所有节点同时向外部仓库发起请求。
-    3. AFaaS 按需沙箱技术。基于 gVisor 演进的 nanovisor，提供轻量级且高安全隔离的沙箱运行时；
 
-3. epoll 与 swapped out 语义，透明地劫持 llm call，结合 AProc 的资源使用状态进行集群范围内的资源调度。
-    提出 AScheduler，作为 AProc 集群的调度面。
-    
-    AProc wait on llm call？ ca
+第二，按需实例启动：将 demand paging 思想扩展到 sandbox 冷启动。 
+AKernel 从三个层次减少实例启动的数据准备开销：
+1）Sandbox 实例采用 AFaaS 的 fork-based cold start，通过复用预初始化运行时快速创建隔离实例；
+2）ROFS 通过基于 Nydus 协议实现的 distill-fs 按文件 lazy loading，并结合 Dragonfly 的集群缓存与 P2P 分发，实现类似 demand paging 和 page cache 的按需加载与跨实例去重；
+3）RWFS 采用 FD-based 内存文件系统，为每个实例快速提供独立的可写文件系统。
+
+第三，AScheduler：基于阻塞/唤醒语义进行全局资源调度。 
+AKernel 将 LLM call 视为类似 I/O wait 的阻塞事件。
+AProc 发起请求后进入 WAITING 状态，AScheduler 根据集群负载对其进行缩容或 checkpoint，并将释放出的 CPU 和内存资源重新分配给其他 AProc。
+当 LLM response 返回时，若 AProc 已被 checkpoint，AScheduler 根据当前节点资源状态决定立即或延迟恢复，也可以将其迁移到其他节点上 resume，从而实现跨节点的细粒度资源复用。
+
+AKernel 已作为 microservice 和 FaaS 的部署平台在 ACompany 运行五年，并自 2025 年起用于 RL 训练和模型评测。
+目前，超过 40,000 台物理节点每天承载超过 100,000 个 agent sandboxes。实验结果表明，AKernel 可在 1 秒内并发启动超过 10,000 个容器实例。
