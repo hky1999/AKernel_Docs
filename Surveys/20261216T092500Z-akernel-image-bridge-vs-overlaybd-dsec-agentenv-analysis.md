@@ -122,3 +122,11 @@ AKernel 通过 **`akernel-image-bridge`** 在**零修改 Docker 和 containerd �
 2. 集群入口与节点总网络拉取字节数；
 3. 节点总内存（含 guest page cache vs 宿主页缓存）与磁盘写入量；
 4. 沙箱 Checkpoint 体积与耗时（量化验证不可变镜像层是否泄漏进 RWFS 快照）。
+
+---
+
+## 六、2026-12-16 裸机六臂实测补充与 AgentENV v0.2.7 `plain-snapshotter` 勘误
+
+在随后的 `BareMetal-hk` 实测（详见同目录 [`20261216T133200Z-akernel-image-bridge-vs-overlaybd-baremetal-sixarm-benchmark-report.md`](./20261216T133200Z-akernel-image-bridge-vs-overlaybd-baremetal-sixarm-benchmark-report.md)）中，核验并补充两项重要一手事实：
+1. **勘误（AgentENV v0.2.7 原生 Compose 支持）**：前文表 3.3 称 AgentENV v0.2.7 无原生 Compose 支持，经核查其官方发布包与 `images/compose/plain-snapshotter` 确认，**AgentENV v0.2.7 实际内置了 `aenv compose up`（`aenv-compose-plan` + `plain-snapshotter`）**——它为每个 Compose 服务挂载一块独立可写 OverlayBD ext4 `ublk` 盘（`/dev/vdc..vde` -> `/mnt/compose_0..2`）并直接 bind-mount 进 `/var/lib/docker/rootfs/plain/<id>`。但实测（作为 Bonus Arm `OB-Plain`）证实，该方案**放弃了标准 overlayfs 隔离**（拒绝 `scale > 1` / 同镜像多容器互写污染），且在 $N=16$ 下反而将不可回收 `Private_Dirty` 内存推高至 **9,127.2 MiB（AKernel `image-bridge` 2,824.1 MiB 的 3.23×）**、客体重复页缓存扩大至 **3,592.3 MiB（224.5 MiB/VM，已计入 15 s DAMON+FPR6 回收）**、消耗 **64 块 `ublk` 设备（4 块/VM）**，并将单次活体快照膨胀至 **3,177.7 MiB（AKernel 208.6 MiB 的 15.2×）**。
+2. **实证确认（AKernel 活体 C/R 与异构 5b 零去重）**：在 HK ACK（`789b8d8`）与 `BareMetal-hk` 六臂全对齐实测中，均证实 `akernel-image-bridge` 支持 **6/6 活体原位 PID 进程树 C/R**（`0.43 s` 快照 / `0.51 s` 恢复 / `208.6 MiB`），且在 4 组异构 Compose 矩阵（5b）中，OverlayBD 逐组预烘焙产生 **4/4 互异 disk diff SHA-256（0% 跨任务去重，7,036.0 MiB）**，与前文 §3.2 理论预测完全吻合。
